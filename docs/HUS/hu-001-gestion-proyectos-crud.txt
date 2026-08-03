@@ -1,0 +1,232 @@
+HU-001: GESTION DE PROYECTOS (CRUD)
+
+HISTORIA DE USUARIO
+
+Como usuario autenticado de Flowboard,
+quiero crear, consultar, actualizar y eliminar proyectos a traves de la API,
+para poder administrar el ciclo de vida de mis proyectos agiles desde la plataforma.
+
+SUPUESTOS Y DECISIONES (para eliminar toda ambiguedad de la peticion original)
+
+1. El campo "estado: uuid (text)" se interpreta como una clave foranea (estado_id) hacia
+   una tabla real de catalogo en base de datos: estados_proyecto (id uuid, nombre text).
+   La tabla se crea y se precarga mediante script SQL versionado (db/scripts/), siguiendo
+   el mecanismo Database First de la constitucion vertical slice. El cliente envia el
+   uuid del estado deseado; el servidor valida su existencia consultando la tabla
+   estados_proyecto en base de datos (nunca contra una lista fija embebida en el codigo
+   de aplicacion o en este documento). Ver el script SQL y el codigo de validacion
+   provistos junto a esta HU.
+2. "Consultar todos" y "consulta por nombre o cualquier campo" son el MISMO endpoint
+   (GET /api/proyectos). Sin parametros de consulta devuelve todos los proyectos
+   paginados; con parametros, filtra por los campos indicados. No son dos endpoints
+   distintos.
+3. El filtro por "nombre" es por coincidencia parcial (contains), insensible a
+   mayusculas/minusculas, resuelto en el servidor (no en el cliente). El filtro por
+   "estado" es por coincidencia exacta del UUID. El filtro por fechas es por rango
+   (fecha_inicio_desde/fecha_inicio_hasta), no coincidencia exacta.
+4. Todos los campos del proyecto (nombre, descripcion, fecha_inicio, fecha_fin, estado)
+   son obligatorios al crear. Ninguno acepta valor nulo o cadena vacia.
+5. fecha_fin debe ser igual o posterior a fecha_inicio. Esta regla se valida en el
+   servidor; el servidor nunca confia en una validacion que solo exista en el cliente.
+6. nombre tiene un maximo de 200 caracteres. descripcion tiene un maximo de 2000
+   caracteres. Ambos limites se validan en el servidor.
+7. No existe un endpoint GET por id individual en esta HU; el listado (con filtro por
+   id si se requiere) es suficiente para el alcance actual. Si una HU futura de UI
+   requiere precargar un formulario de edicion con un solo proyecto, se evaluara
+   agregarlo como una HU separada, no como parte de esta.
+8. La persistencia se implementa segun el mecanismo ya definido en la constitucion
+   activa del backend: migracion EF Core Code First con su migracion semilla (si aplica
+   Hexagonal), o script SQL versionado (si aplica Vertical Slice). Ninguna de las dos
+   constituciones se contradice con esta HU.
+
+CONTRATO DE DATOS (DTO de Proyecto)
+
+Campo           | Tipo      | Obligatorio | Reglas
+--------------- | --------- | ----------- | ------------------------------------------
+nombre          | string    | si          | 1 a 200 caracteres, sin espacios en blanco
+                |           |             | unicamente
+descripcion     | string    | si          | 1 a 2000 caracteres
+fecha_inicio    | datetime  | si          | formato ISO 8601 (ej. 2026-08-01T00:00:00Z)
+fecha_fin       | datetime  | si          | formato ISO 8601, >= fecha_inicio
+estado          | uuid      | si          | debe existir como fila en la tabla
+                |           |             | estados_proyecto (BD)
+
+El id del proyecto (uuid) es generado por el servidor, nunca enviado por el cliente en
+la creacion.
+
+ENDPOINTS
+
+1. POST   /api/proyectos            -> crear proyecto
+2. GET    /api/proyectos            -> listar proyectos (con filtros y paginacion opcionales)
+3. PUT    /api/proyectos/{id}       -> actualizar proyecto existente (reemplazo completo)
+4. DELETE /api/proyectos/{id}       -> eliminar proyecto existente
+
+Todos los endpoints requieren un JWT valido en el encabezado Authorization: Bearer
+{token}. Sin token valido, la respuesta es 401 Unauthorized para los cuatro endpoints.
+
+PARAMETROS DE GET /api/proyectos
+
+- nombre (opcional): coincidencia parcial, insensible a mayusculas/minusculas.
+- estado (opcional): uuid exacto del catalogo de estados.
+- fecha_inicio_desde / fecha_inicio_hasta (opcionales): rango de fecha de inicio.
+- pagina (opcional, por defecto 1) y tamanoPagina (opcional, por defecto 20, maximo 100).
+- La respuesta incluye: total de registros, pagina actual, tamano de pagina, y el arreglo
+  de proyectos de esa pagina.
+
+IDEMPOTENCIA
+
+- POST /api/proyectos requiere un encabezado Idempotency-Key (string generado por el
+  cliente, ej. un uuid) en cada peticion de creacion. Si el servidor recibe una peticion
+  con una Idempotency-Key ya procesada exitosamente en las ultimas 24 horas, NO crea un
+  nuevo proyecto: devuelve la misma respuesta (201 con el mismo proyecto) que devolvio la
+  primera vez. Si la Idempotency-Key es nueva, procesa la creacion normalmente.
+- Si llega una peticion con una Idempotency-Key ya usada pero con un cuerpo distinto al
+  original, el servidor responde 409 Conflict indicando que la clave ya fue usada con
+  datos diferentes (evita que una key se reutilice para crear datos distintos).
+- PUT /api/proyectos/{id} es naturalmente idempotente: ejecutar la misma peticion varias
+  veces con el mismo cuerpo produce siempre el mismo estado final del proyecto (200 OK y
+  los mismos datos), sin efectos secundarios adicionales en repeticiones.
+- DELETE /api/proyectos/{id} es naturalmente idempotente: la primera peticion elimina el
+  proyecto y responde 204 No Content; cualquier peticion posterior sobre el mismo id ya
+  eliminado responde 404 Not Found de forma consistente, sin lanzar error ni efectos
+  secundarios nuevos. El estado final del recurso (no existe) es el mismo sin importar
+  cuantas veces se repita la peticion.
+
+ESCENARIOS (formato Gherkin, en espanol para la especificacion; los nombres de prueba en
+codigo se traducen a ingles siguiendo la constitucion)
+
+Escenario: Crear un proyecto valido
+  Dado que el usuario tiene un token JWT valido
+  Y envia nombre, descripcion, fecha_inicio, fecha_fin y un estado existente en el catalogo
+  Cuando realiza POST /api/proyectos con una Idempotency-Key nueva
+  Entonces el servidor responde 201 Created
+  Y el cuerpo de la respuesta incluye el id generado y los datos enviados
+  Y el proyecto queda persistido en la base de datos
+
+Escenario: Crear un proyecto repitiendo la misma Idempotency-Key
+  Dado que un proyecto ya fue creado exitosamente con la Idempotency-Key "abc-123"
+  Cuando el cliente reenvia la misma peticion POST /api/proyectos con la misma
+       Idempotency-Key "abc-123" y el mismo cuerpo
+  Entonces el servidor responde 201 Created con el mismo id de proyecto ya creado
+  Y no se crea un segundo registro en la base de datos
+
+Escenario: Reutilizar una Idempotency-Key con datos distintos
+  Dado que un proyecto ya fue creado exitosamente con la Idempotency-Key "abc-123"
+  Cuando el cliente envia POST /api/proyectos con la misma Idempotency-Key "abc-123"
+       pero un nombre distinto al original
+  Entonces el servidor responde 409 Conflict
+  Y no se crea ni se modifica ningun proyecto
+
+Escenario: Crear un proyecto con fecha_fin anterior a fecha_inicio
+  Dado que el usuario tiene un token JWT valido
+  Cuando envia POST /api/proyectos con fecha_fin anterior a fecha_inicio
+  Entonces el servidor responde 400 Bad Request
+  Y el mensaje de error indica en espanol que la fecha de fin no puede ser anterior a la
+    fecha de inicio
+  Y ningun proyecto se crea
+
+Escenario: Crear un proyecto con un estado que no existe en la tabla estados_proyecto
+  Dado que el usuario tiene un token JWT valido
+  Cuando envia POST /api/proyectos con un uuid de estado_id que no existe como fila en
+       la tabla estados_proyecto
+  Entonces el servidor responde 400 Bad Request
+  Y el mensaje de error indica en espanol que el estado enviado no es valido
+  Y la validacion se resolvio mediante una consulta real a la base de datos, no contra
+    una lista fija en el codigo de aplicacion
+
+Escenario: Crear un proyecto con nombre vacio
+  Dado que el usuario tiene un token JWT valido
+  Cuando envia POST /api/proyectos con el campo nombre vacio o compuesto solo de espacios
+  Entonces el servidor responde 400 Bad Request
+  Y el mensaje de error indica en espanol que el nombre es obligatorio
+
+Escenario: Listar todos los proyectos sin filtros
+  Dado que existen 25 proyectos creados y el usuario tiene un token JWT valido
+  Cuando realiza GET /api/proyectos sin parametros
+  Entonces el servidor responde 200 OK
+  Y devuelve la primera pagina con el tamano de pagina por defecto (20 resultados)
+  Y el total reportado es 25
+
+Escenario: Filtrar proyectos por coincidencia parcial de nombre
+  Dado que existe un proyecto llamado "Plataforma de gestion Scrum"
+  Cuando el usuario realiza GET /api/proyectos?nombre=gestion
+  Entonces el servidor responde 200 OK
+  Y el resultado incluye ese proyecto
+  Y la comparacion no distingue mayusculas de minusculas
+
+Escenario: Actualizar un proyecto existente
+  Dado que existe un proyecto con un id valido
+  Cuando el usuario realiza PUT /api/proyectos/{id} con datos validos y completos
+  Entonces el servidor responde 200 OK
+  Y el proyecto queda actualizado con los nuevos valores en la base de datos
+
+Escenario: Actualizar un proyecto que no existe
+  Dado que no existe ningun proyecto con el id enviado
+  Cuando el usuario realiza PUT /api/proyectos/{id-inexistente} con datos validos
+  Entonces el servidor responde 404 Not Found
+  Y ningun proyecto se crea ni se modifica
+
+Escenario: Actualizar un proyecto repitiendo la misma peticion
+  Dado que un proyecto fue actualizado exitosamente con un cuerpo especifico
+  Cuando el usuario repite la misma peticion PUT con el mismo cuerpo
+  Entonces el servidor responde 200 OK
+  Y el estado final del proyecto es identico al de la primera actualizacion
+
+Escenario: Eliminar un proyecto existente
+  Dado que existe un proyecto con un id valido
+  Cuando el usuario realiza DELETE /api/proyectos/{id}
+  Entonces el servidor responde 204 No Content
+  Y el proyecto ya no aparece en GET /api/proyectos
+
+Escenario: Eliminar un proyecto ya eliminado
+  Dado que un proyecto ya fue eliminado previamente
+  Cuando el usuario repite DELETE /api/proyectos/{id} sobre el mismo id
+  Entonces el servidor responde 404 Not Found
+  Y no se produce ningun error inesperado ni efecto secundario adicional
+
+Escenario: Peticion sin token de autenticacion
+  Dado que el usuario no envia el encabezado Authorization
+  Cuando realiza cualquiera de los cuatro endpoints de proyectos
+  Entonces el servidor responde 401 Unauthorized para los cuatro casos
+
+CRITERIOS DE ACEPTACION
+
+- [ ] POST /api/proyectos crea un proyecto valido y responde 201 con el recurso creado.
+- [ ] POST /api/proyectos exige el encabezado Idempotency-Key y su ausencia responde 400.
+- [ ] Repetir una Idempotency-Key ya usada con el mismo cuerpo no duplica el proyecto y
+      devuelve la misma respuesta original.
+- [ ] Repetir una Idempotency-Key ya usada con un cuerpo distinto responde 409 Conflict.
+- [ ] Toda validacion de campos (obligatoriedad, longitud, fechas, estado valido) se
+      ejecuta en el servidor y responde 400 con mensajes en espanol.
+- [ ] GET /api/proyectos soporta paginacion (pagina, tamanoPagina) y filtros opcionales
+      (nombre por coincidencia parcial, estado exacto, rango de fecha_inicio).
+- [ ] PUT /api/proyectos/{id} actualiza un proyecto existente y responde 200; sobre un id
+      inexistente responde 404 sin crear nada.
+- [ ] PUT /api/proyectos/{id} es idempotente: repetir la misma peticion no produce un
+      estado distinto al de la primera ejecucion.
+- [ ] DELETE /api/proyectos/{id} elimina un proyecto existente y responde 204; repetido
+      sobre el mismo id responde 404 de forma consistente, sin error inesperado.
+- [ ] Los cuatro endpoints exigen JWT valido; sin token responden 401.
+- [ ] La tabla estados_proyecto existe en base de datos, creada y precargada mediante
+      script SQL versionado, y el servidor rechaza cualquier estado_id que no exista
+      como fila en esa tabla, validando siempre contra la base de datos y nunca contra
+      una lista fija en el codigo de aplicacion.
+- [ ] La persistencia sigue el mecanismo de la constitucion activa (migracion Code First
+      o script SQL versionado), sin contradecir esa constitucion.
+- [ ] Existen pruebas automatizadas (formato TDD + Gherkin + AAA de la constitucion) que
+      cubren, como minimo: creacion valida, validacion de fecha_fin anterior a
+      fecha_inicio, idempotencia de POST con clave repetida, y eliminacion de un proyecto
+      ya eliminado.
+
+ENTREGABLE ESPERADO DE ESTE PROMPT
+
+1. El checklist TODO de esta HU (formato definido en la constitucion activa), antes de
+   escribir cualquier codigo.
+2. La implementacion de los cuatro endpoints con las reglas de negocio, validaciones e
+   idempotencia aqui descritas.
+3. Las pruebas automatizadas que cubren los escenarios criticos listados arriba.
+4. Al finalizar cada hito, el titulo y descripcion de commit sugeridos (Conventional
+   Commits), sin ejecutar ningun comando git (regla de la constitucion).
+
+Si algun escenario o criterio de aceptacion resulta inviable por una restriccion tecnica
+real, documentalo explicitamente en el spec en vez de omitirlo u obviarlo.
