@@ -54,11 +54,10 @@ src/
 ├── Kanban.Application/    La capa de aplicación completa
 │   ├── Features/          Un directorio por feature, un subdirectorio por slice
 │   │   └── Auth/Login/    Los cinco archivos del slice, juntos
-│   ├── Behaviors/         Validation, Logging, Performance
-│   └── Contracts/         IKanbanDbContext, IPasswordHasher, ITokenGenerator
+│   ├── Behaviors/         Validation, Idempotency, Logging, Performance
+│   └── Contracts/         IKanbanDbContext, IIdempotencyStore, IIdempotentRequest
 ├── Kanban.Domain/         Entities/, Exceptions/
-└── Kanban.Infrastructure/ Persistence/, Auth/, Realtime/
-db/scripts/                Esquema y semilla en SQL numerado
+└── Kanban.Infrastructure/ Persistence/, Auth/, Idempotency/, Realtime/
 tests/                     xUnit con nombres Gherkin y cuerpo AAA
 ```
 
@@ -74,16 +73,31 @@ datos se inyecta como `IKanbanDbContext`, que implementa `KanbanDbContext`.
 
 ## Base de datos
 
-El esquema **no** se genera con migraciones de EF Core. Nace y evoluciona solo con los scripts numerados
-de `db/scripts/`, que **DbUp** aplica en orden estricto al arrancar la Api. La tabla diario
-`SchemaVersions` hace la operación idempotente: reiniciar sin borrar el volumen no reaplica nada ni
-duplica la semilla.
+El esquema se gestiona **fuera de la aplicación**. No hay carpeta `db/scripts/`, no hay runner de
+migraciones y sigue prohibido usar migraciones de EF Core. La Api asume que la base ya existe con la
+forma que declaran las configuraciones de `Kanban.Infrastructure/Persistence/Configuration/`, y no la
+crea ni la evoluciona al arrancar.
 
-Los scripts viajan **embebidos** en `Kanban.Infrastructure`, así que el contenedor es autosuficiente y
-no depende de montar `db/` como volumen.
+La consecuencia práctica: **levantar la Api contra una base vacía compila y arranca, pero falla en la
+primera consulta**. Quien despliegue es responsable de aplicar el esquema antes.
 
-La numeración salta de `0001` a `0005` a propósito: `0002`-`0004` están reservados para proyectos,
-columnas y tareas.
+## Idempotencia
+
+Los **cuatro** endpoints de proyectos exigen la cabecera `Idempotency-Key`, incluido el `GET`. Repetir
+una clave con el mismo cuerpo reproduce la respuesta original congelada; repetirla con un cuerpo
+distinto responde `409`. La ventana de vigencia es de **24 horas**.
+
+La regla vive en un solo sitio, `IdempotencyBehavior`, y se engancha declarando `IIdempotentRequest` en
+el Command o Query. Los Handlers no saben nada de ella.
+
+El registro **no se persiste**: vive en la memoria del proceso (`MemoryIdempotencyStore` sobre
+`IMemoryCache`). Limitaciones conocidas y aceptadas:
+
+- Se pierde al reiniciar la Api.
+- No se comparte entre instancias: con varias réplicas detrás de un balanceador, dos envíos de la misma
+  clave que caigan en instancias distintas se ejecutan dos veces.
+- En el `GET`, repetir la clave devuelve datos congelados, no frescos. Para releer la base hay que
+  enviar una clave nueva.
 
 ## Seguridad
 
@@ -138,8 +152,8 @@ dotnet test  authentication-service.slnx
 dotnet run --project src/Kanban.Api
 ```
 
-Necesita un PostgreSQL accesible en la cadena de conexión de `appsettings.Development.json`. DbUp
-aplicará los scripts igual, porque van embebidos en el ensamblado.
+Necesita un PostgreSQL accesible en la cadena de conexión de `appsettings.Development.json`, **con el
+esquema ya aplicado**: la Api no lo crea.
 
 > `global.json` fija el SDK 10 porque el archivo de solución `.slnx` lo requiere. El **target framework
 > sigue siendo `net8.0`** en todos los proyectos, y la imagen Docker compila con el SDK 8: la solución

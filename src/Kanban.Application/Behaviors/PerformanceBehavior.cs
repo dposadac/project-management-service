@@ -5,14 +5,6 @@ using Microsoft.Extensions.Options;
 
 namespace Kanban.Application.Behaviors;
 
-/// <summary>
-/// Mide cuanto tarda cada request y avisa cuando supera el umbral configurado.
-/// El umbral por defecto (500 ms) es holgado para un login local: el coste dominante es BCrypt con
-/// work factor 12, del orden de 200-300 ms, asi que la advertencia solo salta ante un problema real
-/// (research.md R-01).
-/// </summary>
-/// <typeparam name="TRequest">Command o Query interceptado.</typeparam>
-/// <typeparam name="TResponse">Resultado del request.</typeparam>
 public sealed class PerformanceBehavior<TRequest, TResponse> : IPipelineBehavior<TRequest, TResponse>
     where TRequest : notnull
 {

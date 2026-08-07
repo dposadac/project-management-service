@@ -3,11 +3,9 @@
 #
 # Uso:  cp .env.example .env  &&  docker compose up --build
 #
-# Los scripts de db/scripts/ NO se aplican aqui con psql: viajan embebidos en
-# Kanban.Infrastructure y los aplica DbUp al arrancar la Api, en orden estricto y
-# de forma idempotente (research.md R-09, tension C-6 del plan). Asi los scripts
-# nuevos de HUs futuras tambien se aplican sobre un volumen ya existente, cosa
-# que docker-entrypoint-initdb.d no haria.
+# IMPORTANTE: la Api NO crea ni migra el esquema. Ya no hay carpeta db/scripts/
+# ni runner de migraciones, asi que este compose levanta una base VACIA y la Api
+# fallara en la primera consulta hasta que alguien aplique el esquema por fuera.
 # =============================================================================
 
 services:
@@ -33,7 +31,7 @@ services:
   api:
     build:
       # El contexto es la raiz del repositorio: el Dockerfile necesita
-      # Directory.Packages.props, Directory.Build.props y db/scripts/.
+      # Directory.Packages.props y Directory.Build.props.
       context: .
       dockerfile: src/Kanban.Api/Dockerfile
     container_name: flowboard-api

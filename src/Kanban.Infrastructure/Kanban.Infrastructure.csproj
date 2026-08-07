@@ -2,7 +2,6 @@
 
   <ItemGroup>
     <PackageReference Include="BCrypt.Net-Next" />
-    <PackageReference Include="dbup-postgresql" />
     <PackageReference Include="Microsoft.AspNetCore.Authentication.JwtBearer" />
     <PackageReference Include="Microsoft.EntityFrameworkCore" />
     <PackageReference Include="Microsoft.Extensions.Options.ConfigurationExtensions" />
@@ -15,15 +14,12 @@
   </ItemGroup>
 
   <!--
-    Los scripts SQL viajan EMBEBIDOS en el ensamblado (research.md R-09) para que
-    el contenedor de la Api sea autosuficiente y no dependa de montar db/ como
-    volumen. DbUp los ordena alfabeticamente por nombre de recurso, y el prefijo
-    numerico de cuatro digitos garantiza el orden estricto del Principio IV.
+    Sin <EmbeddedResource> de SQL y sin runner de migraciones: el esquema se
+    gestiona FUERA de la aplicacion. La Api asume que la base ya existe con la
+    forma que describen las configuraciones de Persistence/Configuration/, y no
+    la crea ni la evoluciona al arrancar. Sigue prohibido usar migraciones de EF
+    Core para taparlo.
   -->
-  <ItemGroup>
-    <EmbeddedResource Include="..\..\db\scripts\*.sql" LinkBase="Persistence\Scripts" />
-  </ItemGroup>
-
   <ItemGroup>
     <FrameworkReference Include="Microsoft.AspNetCore.App" />
   </ItemGroup>

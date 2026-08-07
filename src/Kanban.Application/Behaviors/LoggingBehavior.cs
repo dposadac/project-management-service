@@ -3,14 +3,6 @@ using Microsoft.Extensions.Logging;
 
 namespace Kanban.Application.Behaviors;
 
-/// <summary>
-/// Registra el inicio y el fin de cada request del pipeline.
-/// PROHIBIDO volcar el contenido del request: <c>LoginCommand</c> transporta una contrasena en claro
-/// y serializarla al log seria una fuga de credenciales (research.md R-01). Solo se registra el
-/// NOMBRE del request y el desenlace.
-/// </summary>
-/// <typeparam name="TRequest">Command o Query interceptado.</typeparam>
-/// <typeparam name="TResponse">Resultado del request.</typeparam>
 public sealed class LoggingBehavior<TRequest, TResponse> : IPipelineBehavior<TRequest, TResponse>
     where TRequest : notnull
 {

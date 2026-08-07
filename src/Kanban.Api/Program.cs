@@ -1,27 +1,21 @@
-using System.Reflection;
 using System.Text;
 using FluentValidation;
 using Kanban.Api;
 using Kanban.Application.Behaviors;
 using Kanban.Application.Contracts;
-using Kanban.Application.Features.Auth.Login;
 using Kanban.Infrastructure.Auth;
+using Kanban.Infrastructure.Idempotency;
 using Kanban.Infrastructure.Persistence;
 using Kanban.Infrastructure.Realtime;
 using MediatR;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
+using Microsoft.AspNetCore.Mvc.ApplicationParts;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.IdentityModel.Tokens;
 using Microsoft.OpenApi.Models;
 
 var builder = WebApplication.CreateBuilder(args);
 
-// ---------------------------------------------------------------------------
-// Configuracion tipada. Los valores sensibles llegan por variable de entorno.
-// ---------------------------------------------------------------------------
-builder.Services.Configure<JwtOptions>(builder.Configuration.GetSection(JwtOptions.SectionName));
-builder.Services.Configure<PasswordHashingOptions>(
-    builder.Configuration.GetSection(PasswordHashingOptions.SectionName));
 builder.Services.Configure<PerformanceOptions>(
     builder.Configuration.GetSection(PerformanceOptions.SectionName));
 
@@ -29,75 +23,45 @@ var connectionString = builder.Configuration.GetConnectionString("Postgres")
     ?? throw new InvalidOperationException(
         "Falta la cadena de conexion 'Postgres'. Definala con ConnectionStrings__Postgres.");
 
-// ---------------------------------------------------------------------------
-// Persistencia. El esquema NO lo crea EF Core: lo crean los scripts de db/scripts/
-// aplicados por DatabaseMigrator (Principio IV).
-// ---------------------------------------------------------------------------
 builder.Services.AddDbContext<KanbanDbContext>(options => options.UseNpgsql(connectionString));
-
-// Los Handlers viven en Kanban.Application y no ven el tipo concreto: solo IKanbanDbContext.
-// Se resuelve al MISMO scope que el DbContext registrado arriba, no a una instancia aparte.
 builder.Services.AddScoped<IKanbanDbContext>(provider => provider.GetRequiredService<KanbanDbContext>());
-
-builder.Services.AddSingleton<DatabaseMigrator>();
-
-// ---------------------------------------------------------------------------
-// Servicios externos del slice, siempre tras interfaz para poder mockearlos.
-// ---------------------------------------------------------------------------
-builder.Services.AddSingleton<IPasswordHasher, BCryptPasswordHasher>();
-builder.Services.AddSingleton<ITokenGenerator, JwtTokenGenerator>();
-
-// ---------------------------------------------------------------------------
-// CQRS. Los tres Behaviors se registran ANTES que cualquier Handler y en este
-// orden: Logging envuelve a Performance, que envuelve a Validation, que es el
-// ultimo filtro antes del Handler (Principio II).
-// ---------------------------------------------------------------------------
-var applicationAssembly = typeof(LoginController).Assembly;
-
-builder.Services.AddMediatR(configuration =>
-{
-    configuration.RegisterServicesFromAssembly(applicationAssembly);
-    configuration.AddOpenBehavior(typeof(LoggingBehavior<,>));
-    configuration.AddOpenBehavior(typeof(PerformanceBehavior<,>));
-    configuration.AddOpenBehavior(typeof(ValidationBehavior<,>));
-});
-
-builder.Services.AddValidatorsFromAssembly(applicationAssembly);
-
-// ---------------------------------------------------------------------------
-// HTTP. Kanban.Api NO tiene Controllers propios: todos viven en sus slices
-// dentro de Kanban.Application/Features, y este registro es lo que los hace descubribles.
-// ---------------------------------------------------------------------------
-builder.Services.AddControllers().AddApplicationPart(applicationAssembly);
-
 builder.Services.AddExceptionHandler<ApiExceptionHandler>();
 builder.Services.AddProblemDetails();
 builder.Services.AddSignalR();
+builder.Services.AddMemoryCache();
+builder.Services.AddSingleton<IIdempotencyStore, MemoryIdempotencyStore>();
 
-// ---------------------------------------------------------------------------
-// CORS permisivo (Principio VII): frontend y backend corren en hosts y puertos
-// distintos bajo docker-compose. El README documenta que es intencional para la
-// evaluacion y que en produccion se restringiria con WithOrigins explicito.
-// AllowAnyOrigin es INCOMPATIBLE con AllowCredentials: si el cliente SignalR del
-// frontend exige credenciales, hay que cambiar a WithOrigins (research.md R-07).
-// ---------------------------------------------------------------------------
+var applicationAssembly = typeof(IKanbanDbContext).Assembly;
+
+builder.Services
+    .AddControllers()
+    .ConfigureApplicationPartManager(manager =>
+        manager.ApplicationParts.Add(new AssemblyPart(applicationAssembly)));
+
+builder.Services.AddMediatR(configuration =>
+    configuration.RegisterServicesFromAssembly(applicationAssembly));
+
+builder.Services.AddValidatorsFromAssembly(applicationAssembly);
+builder.Services.AddTransient(typeof(IPipelineBehavior<,>), typeof(ValidationBehavior<,>));
+builder.Services.AddTransient(typeof(IPipelineBehavior<,>), typeof(IdempotencyBehavior<,>));
+builder.Services.AddTransient(typeof(IPipelineBehavior<,>), typeof(LoggingBehavior<,>));
+builder.Services.AddTransient(typeof(IPipelineBehavior<,>), typeof(PerformanceBehavior<,>));
+
 const string PermissiveCors = "flowboard-permissive";
 
 builder.Services.AddCors(options => options.AddPolicy(
     PermissiveCors,
     policy => policy.AllowAnyOrigin().AllowAnyMethod().AllowAnyHeader()));
 
-// ---------------------------------------------------------------------------
-// Autenticacion JWT, compartida por Controllers y por BoardHub.
-// ---------------------------------------------------------------------------
-var jwtSection = builder.Configuration.GetSection(JwtOptions.SectionName);
-var jwtSecret = jwtSection["Secret"] ?? string.Empty;
+var jwtOptions = builder.Configuration.GetSection(JwtOptions.SectionName).Get<JwtOptions>()
+    ?? throw new InvalidOperationException(
+        $"Falta la seccion de configuracion '{JwtOptions.SectionName}'.");
 
-if (Encoding.UTF8.GetByteCount(jwtSecret) < JwtOptions.MinimumSecretBytes)
+if (Encoding.UTF8.GetByteCount(jwtOptions.Secret) < JwtOptions.MinimumSecretBytes)
 {
     throw new InvalidOperationException(
-        $"El secreto JWT es demasiado corto (minimo {JwtOptions.MinimumSecretBytes} bytes). " +
-        "Definalo con Jwt__Secret. La Api no arranca con una clave debil.");
+        $"La clave 'Jwt:Secret' debe tener al menos {JwtOptions.MinimumSecretBytes} bytes. " +
+        "Definala con la variable de entorno Jwt__Secret.");
 }
 
 builder.Services
@@ -107,41 +71,38 @@ builder.Services
         options.TokenValidationParameters = new TokenValidationParameters
         {
             ValidateIssuer = true,
+            ValidIssuer = jwtOptions.Issuer,
             ValidateAudience = true,
-            ValidateLifetime = true,
+            ValidAudience = jwtOptions.Audience,
             ValidateIssuerSigningKey = true,
-            ValidIssuer = jwtSection["Issuer"],
-            ValidAudience = jwtSection["Audience"],
-            IssuerSigningKey = new SymmetricSecurityKey(Encoding.UTF8.GetBytes(jwtSecret)),
-            ClockSkew = TimeSpan.FromSeconds(30)
+            IssuerSigningKey = new SymmetricSecurityKey(Encoding.UTF8.GetBytes(jwtOptions.Secret)),
+            ValidateLifetime = true,
+            ClockSkew = TimeSpan.Zero
         };
 
-        // Un navegador NO puede enviar la cabecera Authorization en el handshake de un WebSocket.
-        // El patron estandar es leer el token de la query string, restringido a las rutas del Hub
-        // para no abrir esa via al resto del Api (research.md R-07).
         options.Events = new JwtBearerEvents
         {
-            OnMessageReceived = context =>
+            OnChallenge = async context =>
             {
-                var accessToken = context.Request.Query["access_token"];
+                context.HandleResponse();
+                context.Response.Headers.WWWAuthenticate = "Bearer";
 
-                if (!string.IsNullOrEmpty(accessToken) &&
-                    context.HttpContext.Request.Path.StartsWithSegments("/hubs"))
-                {
-                    context.Token = accessToken;
-                }
-
-                return Task.CompletedTask;
-            }
+                await WriteApiErrorAsync(
+                    context.Response,
+                    StatusCodes.Status401Unauthorized,
+                    "Unauthorized",
+                    "No esta autenticado. Envie un token valido en la cabecera Authorization.")
+                    .ConfigureAwait(false);
+            },
+            OnForbidden = context => WriteApiErrorAsync(
+                context.Response,
+                StatusCodes.Status403Forbidden,
+                "Forbidden",
+                "No tiene permisos para realizar esta operacion.")
         };
     });
 
 builder.Services.AddAuthorization();
-
-// ---------------------------------------------------------------------------
-// OpenAPI. Solo se registra el generador; la exposicion de /swagger queda
-// restringida a desarrollo mas abajo (Principio VI).
-// ---------------------------------------------------------------------------
 builder.Services.AddEndpointsApiExplorer();
 builder.Services.AddSwaggerGen(options =>
 {
@@ -149,9 +110,22 @@ builder.Services.AddSwaggerGen(options =>
     {
         Title = "Flowboard Backend API",
         Version = "v1",
-        Description = "Linea base tecnica del backend Flowboard. En esta version solo esta " +
-                      "disponible el slice de referencia de autenticacion."
+        Description = "Gestion del ciclo de vida de proyectos agiles (HU-001)."
     });
+
+    options.TagActionsBy(api => new[]
+    {
+        api.RelativePath?.Split('/').Skip(1).FirstOrDefault() ?? "default"
+    });
+
+    var applicationXml = Path.Combine(
+        AppContext.BaseDirectory,
+        $"{applicationAssembly.GetName().Name}.xml");
+
+    if (File.Exists(applicationXml))
+    {
+        options.IncludeXmlComments(applicationXml);
+    }
 
     options.AddSecurityDefinition("Bearer", new OpenApiSecurityScheme
     {
@@ -159,7 +133,8 @@ builder.Services.AddSwaggerGen(options =>
         Scheme = "bearer",
         BearerFormat = "JWT",
         In = ParameterLocation.Header,
-        Description = "Token emitido por /api/auth/login."
+        Description = "Token JWT en la cabecera Authorization. Unica via aceptada: " +
+                      "un token enviado por query string, cuerpo o cookie se ignora."
     });
 
     options.AddSecurityRequirement(new OpenApiSecurityRequirement
@@ -176,30 +151,9 @@ builder.Services.AddSwaggerGen(options =>
             Array.Empty<string>()
         }
     });
-
-    // Swashbuckle busca por defecto el XML del ensamblado DE ENTRADA (Kanban.Api), pero todos los
-    // Controllers viven en Kanban.Application: sin esta linea el contrato saldria sin
-    // descripciones, en silencio (research.md R-06).
-    var applicationXml = Path.Combine(AppContext.BaseDirectory, $"{applicationAssembly.GetName().Name}.xml");
-
-    if (File.Exists(applicationXml))
-    {
-        options.IncludeXmlComments(applicationXml, includeControllerXmlComments: true);
-    }
 });
 
 var app = builder.Build();
-
-// ---------------------------------------------------------------------------
-// Esquema al dia ANTES de aceptar peticiones. Si el runner falla, la excepcion
-// aborta el arranque: la Api nunca sirve contra un esquema incompleto
-// (tension C-6, registrada en Complexity Tracking del plan).
-// ---------------------------------------------------------------------------
-using (var scope = app.Services.CreateScope())
-{
-    var migrator = scope.ServiceProvider.GetRequiredService<DatabaseMigrator>();
-    await migrator.ApplyAsync(connectionString);
-}
 
 app.UseExceptionHandler();
 app.UseCors(PermissiveCors);
@@ -219,9 +173,24 @@ app.MapHub<BoardHub>("/hubs/board");
 await app.RunAsync();
 
 /// <summary>
-/// Punto de entrada de la Api. Declarado explicitamente para que el ensamblado tenga un tipo
-/// publico estable al que referirse desde herramientas de diagnostico.
+/// Punto de entrada de la Api.
 /// </summary>
 public partial class Program
 {
+    /// <summary>
+    /// Escribe un cuerpo de error con el formato estandar de la Api (FR-026).
+    /// </summary>
+    private static Task WriteApiErrorAsync(
+        HttpResponse response,
+        int statusCode,
+        string error,
+        string message)
+    {
+        response.StatusCode = statusCode;
+
+        return response.WriteAsJsonAsync(
+            new ApiError(statusCode, error, message, Details: null),
+            options: null,
+            contentType: "application/json");
+    }
 }

@@ -3,23 +3,27 @@ using Microsoft.EntityFrameworkCore;
 
 namespace Kanban.Application.Contracts;
 
-/// <summary>
-/// Acceso a datos compartido visto desde los slices.
-/// <para>
-/// El Principio I permite inyectar el <c>DbContext</c> directamente en el Handler, pero desde que
-/// los slices viven dentro de <c>Kanban.Application</c> hacerlo con el tipo concreto exigiria que
-/// esta biblioteca referenciara a <c>Kanban.Infrastructure</c>, que ya la referencia a ella: una
-/// referencia circular que .NET rechaza. Esta interfaz invierte esa dependencia sin cambiar el
-/// modelo de uso — la implementa el propio <c>KanbanDbContext</c>, de modo que el Handler sigue
-/// consultando <c>DbSet</c> con LINQ y las pruebas siguen usando el proveedor InMemory.
-/// </para>
-/// </summary>
 public interface IKanbanDbContext
 {
     /// <summary>
     /// Obtiene los usuarios registrados, mapeados contra la tabla <c>usuarios</c>.
     /// </summary>
-    DbSet<Usuario> Usuarios { get; }
+    DbSet<User> Usuarios { get; }
+
+    /// <summary>
+    /// Obtiene los proyectos, mapeados contra la tabla <c>proyectos</c>.
+    /// </summary>
+    DbSet<Project> Projects { get; }
+
+    /// <summary>
+    /// Obtiene el catalogo de estados, mapeado contra la tabla <c>estados</c>.
+    /// </summary>
+    DbSet<StatusProject> StatusProjects { get; }
+
+    /// <summary>
+    /// Obtiene las asignaciones usuario-proyecto, mapeadas contra la tabla puente.
+    /// </summary>
+    DbSet<ProjectUser> ProjectUsers { get; }
 
     /// <summary>
     /// Persiste los cambios pendientes del contexto.

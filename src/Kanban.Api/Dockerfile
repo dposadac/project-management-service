@@ -7,8 +7,10 @@
 # .dockerignore: solo sirve para el flujo local con .slnx.
 #
 # Contexto de build: la RAIZ del repositorio (no src/), porque hacen falta
-# Directory.Packages.props, Directory.Build.props, .editorconfig, stylecop.json y
-# db/scripts/ (que viajan embebidos en Kanban.Infrastructure).
+# Directory.Packages.props, Directory.Build.props, .editorconfig y stylecop.json.
+#
+# La imagen NO lleva esquema: el esquema se gestiona fuera de la aplicacion y este
+# contenedor espera encontrar la base ya construida.
 # =============================================================================
 
 FROM mcr.microsoft.com/dotnet/sdk:8.0 AS build
@@ -23,9 +25,8 @@ COPY src/Kanban.Infrastructure/Kanban.Infrastructure.csproj src/Kanban.Infrastru
 COPY src/Kanban.Api/Kanban.Api.csproj                       src/Kanban.Api/
 RUN dotnet restore src/Kanban.Api/Kanban.Api.csproj
 
-# Ahora el codigo y los scripts SQL.
+# Ahora el codigo.
 COPY src/ src/
-COPY db/ db/
 
 RUN dotnet publish src/Kanban.Api/Kanban.Api.csproj \
     -c Release \
