@@ -1,0 +1,27 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <ItemGroup>
+    <PackageReference Include="BCrypt.Net-Next" />
+    <PackageReference Include="Microsoft.AspNetCore.Authentication.JwtBearer" />
+    <PackageReference Include="Microsoft.EntityFrameworkCore" />
+    <PackageReference Include="Microsoft.Extensions.Options.ConfigurationExtensions" />
+    <PackageReference Include="Npgsql.EntityFrameworkCore.PostgreSQL" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\Kanban.Application\Kanban.Application.csproj" />
+    <ProjectReference Include="..\Kanban.Domain\Kanban.Domain.csproj" />
+  </ItemGroup>
+
+  <!--
+    Sin <EmbeddedResource> de SQL y sin runner de migraciones: el esquema se
+    gestiona FUERA de la aplicacion. La Api asume que la base ya existe con la
+    forma que describen las configuraciones de Persistence/Configuration/, y no
+    la crea ni la evoluciona al arrancar. Sigue prohibido usar migraciones de EF
+    Core para taparlo.
+  -->
+  <ItemGroup>
+    <FrameworkReference Include="Microsoft.AspNetCore.App" />
+  </ItemGroup>
+
+</Project>
